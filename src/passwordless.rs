@@ -44,13 +44,13 @@
 //! ```
 
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
 use dashmap::DashMap;
 use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
 use thiserror::Error;
+use time::OffsetDateTime;
 
 #[cfg(feature = "webauthn")]
 use webauthn_rs::prelude::*;
@@ -90,11 +90,13 @@ pub struct MagicLinkToken {
     /// User identifier (email, user ID, etc.)
     pub identifier: String,
 
-    /// Creation timestamp
-    pub created_at: DateTime<Utc>,
+    /// Creation timestamp (UTC; serialized as RFC 3339)
+    #[serde(with = "crate::rfc3339")]
+    pub created_at: OffsetDateTime,
 
-    /// Expiration timestamp
-    pub expires_at: DateTime<Utc>,
+    /// Expiration timestamp (UTC; serialized as RFC 3339)
+    #[serde(with = "crate::rfc3339")]
+    pub expires_at: OffsetDateTime,
 
     /// Whether token has been used
     pub used: bool,
@@ -171,9 +173,11 @@ impl MagicLinkToken {
         let bytes: Vec<u8> = (0..32).map(|_| rng.random()).collect();
         let token = hex::encode(bytes);
 
-        let now = Utc::now();
-        let expires_at =
-            now + Duration::from_std(ttl).map_err(|_| PasswordlessError::InvalidToken)?;
+        let now = OffsetDateTime::now_utc();
+        let expires_at = time::Duration::try_from(ttl)
+            .ok()
+            .and_then(|ttl| now.checked_add(ttl))
+            .ok_or(PasswordlessError::InvalidToken)?;
 
         Ok(IssuedMagicLink {
             record: Self {
@@ -206,7 +210,7 @@ impl MagicLinkToken {
             return Err(PasswordlessError::TokenUsed);
         }
 
-        if Utc::now() > self.expires_at {
+        if OffsetDateTime::now_utc() > self.expires_at {
             return Err(PasswordlessError::TokenExpired);
         }
 
@@ -269,7 +273,7 @@ impl InMemoryMagicLinkStore {
 
     /// Drop expired records.
     pub fn prune_expired(&self) {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.records.retain(|_, r| r.expires_at >= now);
     }
 }
@@ -463,6 +467,50 @@ mod tests {
         assert_eq!(issued.secret().len(), 64);
         assert_eq!(issued.record.identifier, "user@example.com");
         assert!(!issued.record.used);
+    }
+
+    /// `created_at`/`expires_at` keep chrono's exact RFC 3339 bytes.
+    #[test]
+    fn record_wire_format_is_pinned() {
+        let record = MagicLinkToken {
+            token_hash: "ab".to_string(),
+            identifier: "user@example.com".to_string(),
+            created_at: time::macros::datetime!(2026-01-02 03:04:05.12 UTC),
+            expires_at: time::macros::datetime!(2026-01-02 03:19:05 UTC),
+            used: false,
+        };
+        let json = serde_json::to_string(&record).unwrap();
+        assert_eq!(
+            json,
+            r#"{"token_hash":"ab","identifier":"user@example.com","created_at":"2026-01-02T03:04:05.120Z","expires_at":"2026-01-02T03:19:05Z","used":false}"#
+        );
+        let back: MagicLinkToken = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.created_at, record.created_at);
+        assert_eq!(back.expires_at, record.expires_at);
+    }
+
+    /// A record serialised by the chrono-based release still deserialises.
+    #[test]
+    fn record_from_chrono_release_deserialises() {
+        let json = r#"{"token_hash":"ab","identifier":"u","created_at":"2026-01-02T03:04:05.123456789Z","expires_at":"2026-01-02T03:19:05Z","used":true}"#;
+        let record: MagicLinkToken = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            record.created_at,
+            time::macros::datetime!(2026-01-02 03:04:05.123456789 UTC)
+        );
+        assert_eq!(
+            record.expires_at,
+            time::macros::datetime!(2026-01-02 03:19:05 UTC)
+        );
+        assert!(record.used);
+    }
+
+    #[test]
+    fn out_of_range_ttl_is_rejected() {
+        assert!(matches!(
+            MagicLinkToken::generate("u", std::time::Duration::MAX),
+            Err(PasswordlessError::InvalidToken)
+        ));
     }
 
     #[test]

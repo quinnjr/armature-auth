@@ -127,7 +127,7 @@ impl PendingAuth {
 
     /// Whether the flow started more than `max_age` ago.
     pub fn is_expired(&self, max_age: Duration) -> bool {
-        let age = chrono::Utc::now().timestamp() - self.created_at;
+        let age = time::OffsetDateTime::now_utc().unix_timestamp() - self.created_at;
         age < 0 || age as u64 > max_age.as_secs()
     }
 
@@ -606,7 +606,7 @@ impl OAuth2Provider for GenericOAuth2Provider {
                 state: csrf_token.secret().clone(),
                 pkce_verifier: pkce_verifier.secret().clone(),
                 nonce,
-                created_at: chrono::Utc::now().timestamp(),
+                created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
             },
         ))
     }
@@ -727,7 +727,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn id_claims(issuer: &str, nonce: &str) -> serde_json::Value {
-        let now = chrono::Utc::now().timestamp();
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
         serde_json::json!({
             "iss": issuer,
             "aud": CLIENT_ID,
@@ -743,7 +743,7 @@ pub(crate) mod tests {
             state: "state-123".to_string(),
             pkce_verifier: "v".repeat(43),
             nonce: nonce.map(str::to_string),
-            created_at: chrono::Utc::now().timestamp(),
+            created_at: time::OffsetDateTime::now_utc().unix_timestamp(),
         }
     }
 
@@ -982,7 +982,8 @@ pub(crate) mod tests {
         let result = exchange_signed(
             |iss| {
                 let mut c = id_claims(iss, "n-1");
-                c["exp"] = serde_json::json!(chrono::Utc::now().timestamp() - 3600);
+                c["exp"] =
+                    serde_json::json!(time::OffsetDateTime::now_utc().unix_timestamp() - 3600);
                 sign_id_token(c, "k1")
             },
             "n-1",
