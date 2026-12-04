@@ -2,7 +2,7 @@
 name = "armature-auth"
 version = "0.6.0"
 edition = "2024"
-rust-version = "1.94.1"
+rust-version = "1.100"
 autobenches = false  # Disable auto-discovery, use explicit [[bench]] only
 authors = ["Joseph Quinn <quinn.josephr@proton.me>"]
 license = "Apache-2.0"
@@ -64,7 +64,7 @@ hex = "0.4"
 [features]
 default = []
 # SAML support - requires openssl and xmlsec1 system libraries
-# On Ubuntu/Debian: apt-get install libxml2-dev libxmlsec1-dev libxmlsec1-openssl
+# On Ubuntu/Debian: apt-get install libxml2-dev libxmlsec1-dev
 # On macOS: brew install libxmlsec1
 saml = ["dep:samael", "dep:flate2", "dep:quick-xml"]
 # Two-factor authentication support
