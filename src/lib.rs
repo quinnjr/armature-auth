@@ -20,7 +20,7 @@
 //! ### SAML System Requirements
 //!
 //! The `saml` feature requires system libraries for XML signature verification:
-//! - **Ubuntu/Debian**: `apt-get install libxml2-dev libxmlsec1-dev libxmlsec1-openssl`
+//! - **Ubuntu/Debian**: `apt-get install libxml2-dev libxmlsec1-dev`
 //! - **macOS**: `brew install libxmlsec1`
 //! - **Windows**: Not recommended (complex setup)
 //!
@@ -174,6 +174,8 @@ pub mod strategy;
 #[cfg(feature = "two-factor")]
 pub mod two_factor;
 pub mod user;
+
+mod rfc3339;
 
 pub use api_key::{ApiKey, ApiKeyError, ApiKeyManager, ApiKeyStore, GeneratedApiKey};
 pub use error::{AuthError, Result};

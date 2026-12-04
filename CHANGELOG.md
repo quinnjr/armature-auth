@@ -9,6 +9,21 @@ Earlier changes are recorded in the workspace [`CHANGELOG.md`](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
+### Changed
+
+- Requires `armature-core` 0.14, `armature-jwt` 0.7, `armature-log` 0.4.
+- **Breaking:** replaced `chrono` with `time` 0.3 (`chrono` is unmaintained, RUSTSEC-2026-0543). Changed public API (old → new):
+  - `ApiKey::created_at`: `chrono::DateTime<Utc>` → `time::OffsetDateTime`; `ApiKey::expires_at`, `ApiKey::last_used_at`: `Option<chrono::DateTime<Utc>>` → `Option<time::OffsetDateTime>`.
+  - `ApiKeyStore::update_last_used(&self, key_id, timestamp: chrono::DateTime<Utc>)` → `timestamp: time::OffsetDateTime`.
+  - `ApiKeyManager::with_expiration(Option<chrono::Duration>)` → `Option<std::time::Duration>`; `ApiKeyManager::with_rate_limit_window(chrono::Duration)` → `std::time::Duration`.
+  - `MagicLinkToken::created_at`, `MagicLinkToken::expires_at`: `chrono::DateTime<Utc>` → `time::OffsetDateTime`.
+  - (`saml`) `SamlAssertion::issue_instant`: `chrono::DateTime<Utc>` → `time::OffsetDateTime`; `SamlAssertion::not_on_or_after`: `Option<chrono::DateTime<Utc>>` → `Option<time::OffsetDateTime>`; `AssertionReplayCache::check_and_insert(&self, assertion_id, expires_at: chrono::DateTime<Utc>)` → `expires_at: time::OffsetDateTime`.
+
+  All values are UTC. The serde wire format is unchanged: timestamps are written byte-for-byte as before (RFC 3339, UTC, `Z` suffix, 0/3/6/9 fraction digits) and records stored by earlier versions still deserialise (any offset is normalised to UTC; missing optional timestamps still read as `None`). An `ApiKeyManager` expiration too large to add to the current time now makes `generate` return `ApiKeyError::Configuration` instead of panicking. Users must update `ApiKeyStore`/`AssertionReplayCache` implementations and any code reading these fields to `time` types. `chrono` remains only as a private dependency of the `saml` feature, to convert samael's `chrono`-typed SAML timestamps.
+- Raised the MSRV to Rust 1.100 (`rust-version = "1.100"`); the CI MSRV job now checks on 1.100.0.
+
 ## [0.6.0] - 2026-10-29
 
 ### Changed

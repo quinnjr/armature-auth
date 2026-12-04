@@ -3,13 +3,13 @@
 use crate::{AuthError, Result};
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose};
-use chrono::{DateTime, Utc};
 use dashmap::DashMap;
 // Using samael for SAML support
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 /// SAML authentication provider trait
 #[async_trait]
@@ -55,15 +55,18 @@ pub trait AssertionReplayCache: Send + Sync {
     ///
     /// Returns `Ok(true)` if it was not already recorded (first use) and
     /// `Ok(false)` if it was (replay).
-    async fn check_and_insert(&self, assertion_id: &str, expires_at: DateTime<Utc>)
-    -> Result<bool>;
+    async fn check_and_insert(
+        &self,
+        assertion_id: &str,
+        expires_at: OffsetDateTime,
+    ) -> Result<bool>;
 }
 
 /// In-process [`AssertionReplayCache`] (see the trait docs for its
 /// multi-instance limitation). Expired entries are pruned as new ones arrive.
 #[derive(Default)]
 pub struct InMemoryReplayCache {
-    seen: DashMap<String, DateTime<Utc>>,
+    seen: DashMap<String, OffsetDateTime>,
 }
 
 impl InMemoryReplayCache {
@@ -86,7 +89,7 @@ impl InMemoryReplayCache {
 
     /// Drop entries whose assertion has expired.
     pub fn prune_expired(&self) {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         self.seen.retain(|_, expires_at| *expires_at > now);
     }
 }
@@ -96,11 +99,11 @@ impl AssertionReplayCache for InMemoryReplayCache {
     async fn check_and_insert(
         &self,
         assertion_id: &str,
-        expires_at: DateTime<Utc>,
+        expires_at: OffsetDateTime,
     ) -> Result<bool> {
         use dashmap::mapref::entry::Entry;
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         if self.seen.len() >= Self::PRUNE_THRESHOLD {
             self.prune_expired();
         }
@@ -125,11 +128,11 @@ impl AssertionReplayCache for InMemoryReplayCache {
 
 /// How long a consumed assertion ID is remembered beyond its
 /// `NotOnOrAfter`, covering clock skew tolerated by validation.
-const REPLAY_SKEW: chrono::Duration = chrono::Duration::minutes(5);
+const REPLAY_SKEW: time::Duration = time::Duration::minutes(5);
 
 /// Upper bound on how long an assertion ID is remembered (and the fallback
 /// when the assertion carries no `NotOnOrAfter`).
-const REPLAY_MAX_TTL: chrono::Duration = chrono::Duration::hours(24);
+const REPLAY_MAX_TTL: time::Duration = time::Duration::hours(24);
 
 /// SAML authentication request
 #[derive(Debug, Clone)]
@@ -170,11 +173,13 @@ pub struct SamlAssertion {
     /// User attributes
     pub attributes: HashMap<String, Vec<String>>,
 
-    /// Assertion issue time
-    pub issue_instant: chrono::DateTime<Utc>,
+    /// Assertion issue time (UTC; serialized as RFC 3339)
+    #[serde(with = "crate::rfc3339")]
+    pub issue_instant: OffsetDateTime,
 
-    /// Assertion expiration
-    pub not_on_or_after: Option<chrono::DateTime<Utc>>,
+    /// Assertion expiration (UTC; serialized as RFC 3339)
+    #[serde(default, with = "crate::rfc3339::option")]
+    pub not_on_or_after: Option<OffsetDateTime>,
 }
 
 /// SAML Service Provider configuration
@@ -403,10 +408,12 @@ impl SamlServiceProvider {
     /// Record the assertion in the replay cache, rejecting a second use.
     async fn record_assertion(
         &self,
-        (assertion, expires_at): (SamlAssertion, DateTime<Utc>),
+        (assertion, expires_at): (SamlAssertion, OffsetDateTime),
     ) -> Result<SamlAssertion> {
-        let now = Utc::now();
-        let remember_until = (expires_at + REPLAY_SKEW).min(now + REPLAY_MAX_TTL);
+        let now = OffsetDateTime::now_utc();
+        let remember_until = expires_at
+            .saturating_add(REPLAY_SKEW)
+            .min(now + REPLAY_MAX_TTL);
         if self
             .replay_cache
             .check_and_insert(&assertion.assertion_id, remember_until)
@@ -688,7 +695,7 @@ impl SamlServiceProvider {
         &self,
         saml_response: &str,
         expected_request_id: Option<&str>,
-    ) -> Result<(SamlAssertion, DateTime<Utc>)> {
+    ) -> Result<(SamlAssertion, OffsetDateTime)> {
         use samael::service_provider::ServiceProviderBuilder;
 
         // 1. Use the IdP metadata parsed once at construction. The signing certificate(s)
@@ -790,7 +797,9 @@ impl SamlServiceProvider {
         let not_on_or_after = assertion
             .conditions
             .as_ref()
-            .and_then(|conditions| conditions.not_on_or_after);
+            .and_then(|conditions| conditions.not_on_or_after)
+            .map(from_samael_instant)
+            .transpose()?;
 
         if assertion.id.is_empty() {
             return Err(AuthError::SamlValidation(
@@ -803,12 +812,14 @@ impl SamlServiceProvider {
             .into_iter()
             .flatten()
             .filter_map(|c| c.subject_confirmation_data.as_ref())
-            .filter_map(|d| d.not_on_or_after);
+            .filter_map(|d| d.not_on_or_after)
+            .map(from_samael_instant)
+            .collect::<Result<Vec<_>>>()?;
         let expires_at = not_on_or_after
             .into_iter()
             .chain(confirmation_expiries)
             .min()
-            .unwrap_or_else(|| Utc::now() + REPLAY_MAX_TTL);
+            .unwrap_or_else(|| OffsetDateTime::now_utc() + REPLAY_MAX_TTL);
 
         Ok((
             SamlAssertion {
@@ -817,12 +828,26 @@ impl SamlServiceProvider {
                 name_id_format,
                 session_index,
                 attributes,
-                issue_instant: assertion.issue_instant,
+                issue_instant: from_samael_instant(assertion.issue_instant)?,
                 not_on_or_after,
             },
             expires_at,
         ))
     }
+}
+
+/// Convert an instant from samael's `chrono`-typed API into `time`.
+///
+/// samael models SAML `xs:dateTime` values as `chrono::DateTime<Utc>`; this is
+/// the only place this crate touches `chrono`, which stays out of the public API.
+#[cfg(feature = "saml")]
+fn from_samael_instant(at: chrono::DateTime<chrono::Utc>) -> Result<OffsetDateTime> {
+    // chrono represents a leap second as a sub-second value >= 1e9 ns; clamp it
+    // into the last nanosecond of the second, which `time` can represent.
+    let nanos = at.timestamp_subsec_nanos().min(999_999_999);
+    OffsetDateTime::from_unix_timestamp(at.timestamp())
+        .and_then(|t| t.replace_nanosecond(nanos))
+        .map_err(|e| AuthError::SamlValidation(format!("SAML timestamp {at} is out of range: {e}")))
 }
 
 /// Collect SAML attributes from a verified assertion into a name -> values map.
@@ -1138,7 +1163,8 @@ mod saml_verification_tests {
         );
         // The real NotOnOrAfter from the assertion is returned (not now()+1h).
         let returned = assertion.not_on_or_after.expect("expiry should be present");
-        assert!((returned - expiry).num_seconds().abs() < 2);
+        assert!((returned.unix_timestamp() - expiry.timestamp()).abs() < 2);
+        assert!(returned.offset().is_utc());
     }
 
     // (b) An unsigned response with allow_unsigned_assertions=false is rejected.
@@ -1385,8 +1411,8 @@ mod saml_verification_tests {
     #[tokio::test]
     async fn in_memory_replay_cache_expires_and_prunes() {
         let cache = InMemoryReplayCache::new();
-        let past = Utc::now() - Duration::seconds(1);
-        let future = Utc::now() + Duration::hours(1);
+        let past = OffsetDateTime::now_utc() - time::Duration::seconds(1);
+        let future = OffsetDateTime::now_utc() + time::Duration::hours(1);
 
         assert!(cache.check_and_insert("a", future).await.unwrap());
         assert!(!cache.check_and_insert("a", future).await.unwrap());
