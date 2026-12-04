@@ -9,8 +9,11 @@ Earlier changes are recorded in the workspace [`CHANGELOG.md`](../CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-04
+
 ### Changed
 
+- Requires `armature-core` 0.14, `armature-jwt` 0.7, `armature-log` 0.4.
 - **Breaking:** replaced `chrono` with `time` 0.3 (`chrono` is unmaintained, RUSTSEC-2026-0543). Changed public API (old → new):
   - `ApiKey::created_at`: `chrono::DateTime<Utc>` → `time::OffsetDateTime`; `ApiKey::expires_at`, `ApiKey::last_used_at`: `Option<chrono::DateTime<Utc>>` → `Option<time::OffsetDateTime>`.
   - `ApiKeyStore::update_last_used(&self, key_id, timestamp: chrono::DateTime<Utc>)` → `timestamp: time::OffsetDateTime`.
