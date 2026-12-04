@@ -386,7 +386,7 @@ mod tests {
             JwtConfig::new(crate::test_support::TEST_JWT_SECRET.to_string()).unwrap(),
         )
         .unwrap();
-        let exp = chrono::Utc::now().timestamp() + 3600;
+        let exp = time::OffsetDateTime::now_utc().unix_timestamp() + 3600;
         let token = manager
             .sign(&serde_json::json!({ "sub": "user123", "roles": ["admin"], "exp": exp }))
             .unwrap();

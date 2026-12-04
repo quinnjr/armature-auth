@@ -175,6 +175,8 @@ pub mod strategy;
 pub mod two_factor;
 pub mod user;
 
+mod rfc3339;
+
 pub use api_key::{ApiKey, ApiKeyError, ApiKeyManager, ApiKeyStore, GeneratedApiKey};
 pub use error::{AuthError, Result};
 pub use guard::{AuthGuard, Guard, PermissionGuard, RoleGuard};

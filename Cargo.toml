@@ -51,7 +51,9 @@ urlencoding = { version = "2.1", optional = true }
 webauthn-rs = { version = "0.5", optional = true }
 
 # Common utilities
-chrono = "0.4"
+time = { version = "0.3.47", features = ["parsing"] }
+# Only for converting samael's chrono-typed SAML timestamps to `time` (saml feature).
+chrono = { version = "0.4", optional = true }
 flate2 = { version = "1.1.10", optional = true }  # Used by SAML
 quick-xml = { version = "0.42", features = ["serialize"], optional = true }  # Used by SAML
 dashmap = "6.2"
@@ -66,7 +68,7 @@ default = []
 # SAML support - requires openssl and xmlsec1 system libraries
 # On Ubuntu/Debian: apt-get install libxml2-dev libxmlsec1-dev
 # On macOS: brew install libxmlsec1
-saml = ["dep:samael", "dep:flate2", "dep:quick-xml"]
+saml = ["dep:samael", "dep:chrono", "dep:flate2", "dep:quick-xml"]
 # Two-factor authentication support
 two-factor = ["dep:totp-lite", "dep:data-encoding", "dep:qrcode", "dep:urlencoding"]
 # WebAuthn passwordless authentication
@@ -79,6 +81,7 @@ criterion = { version = "0.8", features = ["html_reports"] }
 cargo-husky = { version = "1.5", default-features = false, features = ["user-hooks"] }
 armature-testkit = { path = "../armature-testkit" }
 tokio-test = "0.4"
+time = { version = "0.3.47", features = ["macros"] }
 # Note: SAML tests require the `saml` feature to be enabled
 # Run with: cargo test --features saml
 

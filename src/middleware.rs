@@ -111,7 +111,7 @@ enum Credential {
 ///     let manager = JwtManager::new(JwtConfig::new(
 ///         "kV9pQ2xR7tW4yZ1bN6mC3fH8jL5sD0gA".to_string(), // load from a secret store
 ///     )?)?;
-///     let exp = chrono::Utc::now().timestamp() + 3600;
+///     let exp = time::OffsetDateTime::now_utc().unix_timestamp() + 3600;
 ///
 ///     // Mint a token that carries the `admin` role.
 ///     let token = manager.sign(&json!({
@@ -365,7 +365,7 @@ mod tests {
     }
 
     fn admin_token(manager: &JwtManager) -> String {
-        let exp = chrono::Utc::now().timestamp() + 3600;
+        let exp = time::OffsetDateTime::now_utc().unix_timestamp() + 3600;
         token_with(
             manager,
             json!({ "sub": "user123", "roles": ["admin", "user"], "permissions": ["read"], "exp": exp }),
@@ -405,7 +405,7 @@ mod tests {
     #[tokio::test]
     async fn valid_jwt_without_role_is_denied() {
         let manager = manager();
-        let exp = chrono::Utc::now().timestamp() + 3600;
+        let exp = time::OffsetDateTime::now_utc().unix_timestamp() + 3600;
         let token = token_with(
             &manager,
             json!({ "sub": "u", "roles": ["user"], "exp": exp }),
@@ -565,7 +565,7 @@ mod tests {
     #[tokio::test]
     async fn token_without_subject_is_rejected() {
         let manager = manager();
-        let exp = chrono::Utc::now().timestamp() + 3600;
+        let exp = time::OffsetDateTime::now_utc().unix_timestamp() + 3600;
         let token = token_with(&manager, json!({ "roles": ["admin"], "exp": exp }));
         let mw = JwtAuthMiddleware::new(manager);
         let resp = mw
@@ -676,7 +676,7 @@ mod tests {
     #[tokio::test]
     async fn configurable_claim_names_are_honoured() {
         let manager = manager();
-        let exp = chrono::Utc::now().timestamp() + 3600;
+        let exp = time::OffsetDateTime::now_utc().unix_timestamp() + 3600;
         let token = token_with(
             &manager,
             json!({ "user_id": "u1", "authorities": ["admin"], "exp": exp }),

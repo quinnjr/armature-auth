@@ -19,7 +19,7 @@
 //!
 //! ```no_run
 //! use armature_auth::api_key::*;
-//! use chrono::{DateTime, Utc};
+//! use time::OffsetDateTime;
 //! use std::sync::Arc;
 //!
 //! # async fn example() -> Result<(), Box<dyn std::error::Error>> {
@@ -33,7 +33,7 @@
 //!     async fn find_by_id(&self, id: &str) -> Result<Option<ApiKey>, ApiKeyError> { Ok(None) }
 //!     async fn list_by_user(&self, user_id: &str) -> Result<Vec<ApiKey>, ApiKeyError> { Ok(vec![]) }
 //!     async fn revoke(&self, key_id: &str) -> Result<(), ApiKeyError> { Ok(()) }
-//!     async fn update_last_used(&self, key_id: &str, timestamp: DateTime<Utc>) -> Result<(), ApiKeyError> { Ok(()) }
+//!     async fn update_last_used(&self, key_id: &str, timestamp: OffsetDateTime) -> Result<(), ApiKeyError> { Ok(()) }
 //! }
 //!
 //! // Inject store via DI container. The pepper is a server-side secret
@@ -56,7 +56,6 @@
 
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::{DateTime, Duration, Utc};
 use dashmap::DashMap;
 use hmac::{Hmac, KeyInit, Mac};
 use rand::RngExt;
@@ -65,8 +64,10 @@ use sha2::Sha256;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 use subtle::ConstantTimeEq;
 use thiserror::Error;
+use time::OffsetDateTime;
 
 /// API Key errors
 #[derive(Debug, Error)]
@@ -125,14 +126,17 @@ pub struct ApiKey {
     /// Scopes/permissions
     pub scopes: Vec<String>,
 
-    /// Creation timestamp
-    pub created_at: DateTime<Utc>,
+    /// Creation timestamp (UTC; serialized as RFC 3339)
+    #[serde(with = "crate::rfc3339")]
+    pub created_at: OffsetDateTime,
 
-    /// Expiration timestamp
-    pub expires_at: Option<DateTime<Utc>>,
+    /// Expiration timestamp (UTC; serialized as RFC 3339)
+    #[serde(default, with = "crate::rfc3339::option")]
+    pub expires_at: Option<OffsetDateTime>,
 
-    /// Last used timestamp
-    pub last_used_at: Option<DateTime<Utc>>,
+    /// Last used timestamp (UTC; serialized as RFC 3339)
+    #[serde(default, with = "crate::rfc3339::option")]
+    pub last_used_at: Option<OffsetDateTime>,
 
     /// Whether key is revoked
     pub revoked: bool,
@@ -225,7 +229,7 @@ pub trait ApiKeyStore: Send + Sync {
     async fn update_last_used(
         &self,
         key_id: &str,
-        timestamp: DateTime<Utc>,
+        timestamp: OffsetDateTime,
     ) -> Result<(), ApiKeyError>;
 }
 
@@ -249,7 +253,7 @@ pub struct ApiKeyManager {
     /// covering *all* keys made unrelated keys contend with each other — the
     /// map became a serialization point on the request path for the whole
     /// application.
-    rate_counters: DashMap<String, (DateTime<Utc>, u32)>,
+    rate_counters: DashMap<String, (OffsetDateTime, u32)>,
     /// Unix seconds at which expired windows were last swept, so the O(n) sweep
     /// runs at most once per window instead of on the request that happens to
     /// miss the map.
@@ -263,7 +267,7 @@ impl ApiKeyManager {
     ///
     /// ```no_run
     /// use armature_auth::api_key::*;
-    /// use chrono::{DateTime, Utc};
+    /// use time::OffsetDateTime;
     /// use std::sync::Arc;
     ///
     /// # struct MyStore;
@@ -274,7 +278,7 @@ impl ApiKeyManager {
     /// #     async fn find_by_id(&self, id: &str) -> Result<Option<ApiKey>, ApiKeyError> { Ok(None) }
     /// #     async fn list_by_user(&self, user_id: &str) -> Result<Vec<ApiKey>, ApiKeyError> { Ok(vec![]) }
     /// #     async fn revoke(&self, key_id: &str) -> Result<(), ApiKeyError> { Ok(()) }
-    /// #     async fn update_last_used(&self, key_id: &str, timestamp: DateTime<Utc>) -> Result<(), ApiKeyError> { Ok(()) }
+    /// #     async fn update_last_used(&self, key_id: &str, timestamp: OffsetDateTime) -> Result<(), ApiKeyError> { Ok(()) }
     /// # }
     /// let store: Arc<dyn ApiKeyStore> = Arc::new(MyStore);
     /// let pepper = std::env::var("API_KEY_PEPPER").unwrap().into_bytes();
@@ -302,8 +306,8 @@ impl ApiKeyManager {
             store,
             pepper,
             key_prefix: "ak".to_string(),
-            default_expiration: Some(Duration::days(365)),
-            rate_limit_window: Duration::minutes(1),
+            default_expiration: Some(Duration::from_secs(365 * 24 * 60 * 60)),
+            rate_limit_window: Duration::from_secs(60),
             rate_counters: DashMap::new(),
             last_sweep_unix: AtomicI64::new(0),
         })
@@ -337,7 +341,7 @@ impl ApiKeyManager {
     /// Reclaiming expired windows is handled by [`Self::sweep_expired_windows`],
     /// which is rate-limited to once per window.
     fn check_rate_limit(&self, key_id: &str, limit: u32) -> Result<(), ApiKeyError> {
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let window = self.rate_limit_window;
 
         // Borrowing lookup first: avoids allocating `key_id.to_string()` on the
@@ -386,13 +390,15 @@ impl ApiKeyManager {
     /// decision; the sweep exists only to stop key rotation from growing the
     /// map without bound. The compare-exchange means one caller pays for it and
     /// concurrent callers return immediately instead of queueing behind it.
-    fn sweep_expired_windows(&self, now: DateTime<Utc>) {
+    fn sweep_expired_windows(&self, now: OffsetDateTime) {
         if self.rate_counters.len() < RATE_COUNTER_SWEEP_THRESHOLD {
             return;
         }
 
-        let window_secs = self.rate_limit_window.num_seconds().max(1);
-        let now_secs = now.timestamp();
+        let window_secs = i64::try_from(self.rate_limit_window.as_secs())
+            .unwrap_or(i64::MAX)
+            .max(1);
+        let now_secs = now.unix_timestamp();
         let last = self.last_sweep_unix.load(Ordering::Relaxed);
         if now_secs.saturating_sub(last) < window_secs {
             return;
@@ -437,7 +443,11 @@ impl ApiKeyManager {
         let raw_key = self.generate_random_key();
         let key_string = format!("{}_{}", self.key_prefix, raw_key);
 
-        let expires_at = self.default_expiration.map(|d| Utc::now() + d);
+        let created_at = OffsetDateTime::now_utc();
+        let expires_at = match self.default_expiration {
+            Some(ttl) => Some(Self::expiry_after(created_at, ttl)?),
+            None => None,
+        };
 
         let api_key = ApiKey {
             id: key_id,
@@ -445,7 +455,7 @@ impl ApiKeyManager {
             user_id: user_id.into(),
             name: None,
             scopes,
-            created_at: Utc::now(),
+            created_at,
             expires_at,
             last_used_at: None,
             revoked: false,
@@ -459,6 +469,17 @@ impl ApiKeyManager {
             api_key,
             plaintext: key_string,
         })
+    }
+
+    /// `start + ttl`, or a configuration error if that is not a representable
+    /// instant (an absurdly large [`with_expiration`](Self::with_expiration)).
+    fn expiry_after(start: OffsetDateTime, ttl: Duration) -> Result<OffsetDateTime, ApiKeyError> {
+        time::Duration::try_from(ttl)
+            .ok()
+            .and_then(|ttl| start.checked_add(ttl))
+            .ok_or_else(|| {
+                ApiKeyError::Configuration(format!("API key expiration {ttl:?} is out of range"))
+            })
     }
 
     /// Validate an API key
@@ -485,7 +506,7 @@ impl ApiKeyManager {
 
         // Check if expired
         if let Some(expires_at) = api_key.expires_at
-            && Utc::now() > expires_at
+            && OffsetDateTime::now_utc() > expires_at
         {
             return Err(ApiKeyError::Expired);
         }
@@ -496,7 +517,9 @@ impl ApiKeyManager {
         }
 
         // Update last used timestamp
-        self.store.update_last_used(&api_key.id, Utc::now()).await?;
+        self.store
+            .update_last_used(&api_key.id, OffsetDateTime::now_utc())
+            .await?;
 
         Ok(Some(api_key))
     }
@@ -618,7 +641,7 @@ mod tests {
         async fn update_last_used(
             &self,
             key_id: &str,
-            timestamp: DateTime<Utc>,
+            timestamp: OffsetDateTime,
         ) -> Result<(), ApiKeyError> {
             let mut keys = self.keys.lock().unwrap();
             if let Some(key) = keys.iter_mut().find(|k| k.id == key_id) {
@@ -714,14 +737,14 @@ mod tests {
     #[tokio::test]
     async fn rate_limit_window_resets_after_expiry() {
         let store = Arc::new(InMemoryStore::new());
-        // The rate limiter reads wall-clock time via `Utc::now()` rather than
+        // The rate limiter reads wall-clock time via `OffsetDateTime::now_utc()` rather than
         // tokio's virtual clock, so this test can't use
         // `start_paused` + `tokio::time::advance` to fake elapsed time. Use a
         // generously wide window/sleep margin instead of a tight one to keep
         // this timing-based test from flaking under load.
         let manager = ApiKeyManager::new(store.clone(), PEPPER)
             .unwrap()
-            .with_rate_limit_window(Duration::milliseconds(200));
+            .with_rate_limit_window(Duration::from_millis(200));
 
         let mut key = manager
             .generate("user_123", vec!["read".to_string()])
@@ -817,6 +840,71 @@ mod tests {
         let generated = a.generate("u", vec![]).await.unwrap();
         assert!(b.validate(generated.secret()).await.unwrap().is_none());
         assert!(a.validate(generated.secret()).await.unwrap().is_some());
+    }
+
+    fn sample_key() -> ApiKey {
+        ApiKey {
+            id: "k1".to_string(),
+            key_hash: "ab".to_string(),
+            user_id: "u1".to_string(),
+            name: None,
+            scopes: vec!["read".to_string()],
+            created_at: time::macros::datetime!(2026-01-02 03:04:05.1234 UTC),
+            expires_at: Some(time::macros::datetime!(2027-01-02 03:04:05.12 UTC)),
+            last_used_at: None,
+            revoked: false,
+            rate_limit: None,
+        }
+    }
+
+    /// Timestamps keep chrono's exact RFC 3339 bytes (UTC, `Z`, 0/3/6/9
+    /// fraction digits).
+    #[test]
+    fn api_key_wire_format_is_pinned() {
+        let key = sample_key();
+        let json = serde_json::to_string(&key).unwrap();
+        assert_eq!(
+            json,
+            r#"{"id":"k1","key_hash":"ab","user_id":"u1","name":null,"scopes":["read"],"created_at":"2026-01-02T03:04:05.123400Z","expires_at":"2027-01-02T03:04:05.120Z","last_used_at":null,"revoked":false,"rate_limit":null}"#
+        );
+        let back: ApiKey = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.created_at, key.created_at);
+        assert_eq!(back.expires_at, key.expires_at);
+        assert_eq!(back.last_used_at, None);
+    }
+
+    /// A record stored by the chrono-based release still deserialises,
+    /// including one that omits the optional timestamps.
+    #[test]
+    fn api_key_from_chrono_release_deserialises() {
+        let json = r#"{"id":"k1","key_hash":"ab","user_id":"u1","name":null,"scopes":[],"created_at":"2026-01-02T03:04:05.123456Z","expires_at":"2027-01-02T03:04:05Z","last_used_at":"2026-06-01T00:00:00+02:00","revoked":false,"rate_limit":10}"#;
+        let key: ApiKey = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            key.created_at,
+            time::macros::datetime!(2026-01-02 03:04:05.123456 UTC)
+        );
+        assert_eq!(
+            key.expires_at,
+            Some(time::macros::datetime!(2027-01-02 03:04:05 UTC))
+        );
+        let last_used = key.last_used_at.unwrap();
+        assert_eq!(last_used, time::macros::datetime!(2026-05-31 22:00:00 UTC));
+        assert!(last_used.offset().is_utc());
+
+        let minimal = r#"{"id":"k1","key_hash":"ab","user_id":"u1","name":null,"scopes":[],"created_at":"2026-01-02T03:04:05Z","revoked":false,"rate_limit":null}"#;
+        let key: ApiKey = serde_json::from_str(minimal).unwrap();
+        assert_eq!(key.expires_at, None);
+        assert_eq!(key.last_used_at, None);
+    }
+
+    #[tokio::test]
+    async fn out_of_range_expiration_is_a_configuration_error() {
+        let store = Arc::new(InMemoryStore::new());
+        let manager = manager_with(store).with_expiration(Some(Duration::MAX));
+        assert!(matches!(
+            manager.generate("u", vec![]).await,
+            Err(ApiKeyError::Configuration(_))
+        ));
     }
 
     #[test]
